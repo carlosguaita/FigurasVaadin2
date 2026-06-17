@@ -9,6 +9,8 @@ import com.figuras.Modelos.Cubo;
 import com.figuras.Modelos.Figura;
 import com.figuras.Modelos.Rectangulo;
 import com.figuras.Modelos.Triangulo;
+import com.figuras.persistencia.FiguraDocumento;
+import com.figuras.persistencia.FiguraRepository;
 import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.combobox.ComboBox;
 import com.vaadin.flow.component.grid.Grid;
@@ -20,15 +22,21 @@ import com.vaadin.flow.component.orderedlayout.VerticalLayout;
 import com.vaadin.flow.component.textfield.NumberField;
 import com.vaadin.flow.router.PageTitle;
 import com.vaadin.flow.router.Route;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 @Route("")
 @PageTitle("Sistema de Figuras")
 public class FigurasView extends VerticalLayout {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(FigurasView.class);
+
     private final List<Figura> figuras = new ArrayList<>();
+    private final FiguraRepository figuraRepository;
 
     private final ComboBox<String> tipoFigura = new ComboBox<>("Tipo de figura");
 
@@ -42,7 +50,9 @@ public class FigurasView extends VerticalLayout {
 
     private final Grid<FiguraResultado> grid = new Grid<>(FiguraResultado.class, false);
 
-    public FigurasView() {
+    public FigurasView(FiguraRepository figuraRepository) {
+        this.figuraRepository = figuraRepository;
+
         setSizeFull();
         setSpacing(true);
 
@@ -96,6 +106,7 @@ public class FigurasView extends VerticalLayout {
         setFlexGrow(1, contenidoPrincipal);
 
         actualizarCamposVisibles();
+        cargarFigurasPersistidas();
     }
 
     private void configurarCamposNumericos() {
@@ -159,12 +170,117 @@ public class FigurasView extends VerticalLayout {
         try {
             Figura figura = crearFiguraDesdeFormulario();
             calcularPropiedades(figura);
+            persistirFigura(figura);
             figuras.add(figura);
             actualizarGrid();
             Notification.show("Figura creada correctamente");
             limpiarFormulario();
         } catch (IllegalArgumentException | ValidarTrianguloException ex) {
             Notification.show(ex.getMessage(), 3000, Notification.Position.MIDDLE);
+        } catch (RuntimeException ex) {
+            LOGGER.error("No se pudo persistir la figura en MongoDB", ex);
+            Notification.show("No se pudo guardar en MongoDB", 3000, Notification.Position.MIDDLE);
+        }
+    }
+
+    private void cargarFigurasPersistidas() {
+        try {
+            LOGGER.info("Intentando conectar a MongoDB...");
+            List<Figura> cargadas = figuraRepository.findAll().stream()
+                    .map(this::mapearDocumento)
+                    .filter(Objects::nonNull)
+                    .toList();
+            figuras.addAll(cargadas);
+            actualizarGrid();
+            LOGGER.info("Se cargaron {} figuras desde MongoDB", cargadas.size());
+        } catch (RuntimeException ex) {
+            LOGGER.error("No se pudieron cargar las figuras desde MongoDB. Continuando sin persistencia", ex);
+            Notification.show("Advertencia: No se conectó a MongoDB. Los datos se perderán al cerrar.", 
+                    5000, Notification.Position.TOP_CENTER);
+        }
+    }
+
+    private void persistirFigura(Figura figura) {
+        FiguraDocumento documento = mapearDocumento(figura);
+        figuraRepository.save(documento);
+    }
+
+    private FiguraDocumento mapearDocumento(Figura figura) {
+        FiguraDocumento documento = new FiguraDocumento();
+
+        if (figura instanceof Cilindro cilindro) {
+            documento.setTipo("Cilindro");
+            documento.setRadio(cilindro.getRadio());
+            documento.setAltura(cilindro.getAltura());
+            return documento;
+        }
+
+        if (figura instanceof Cubo cubo) {
+            documento.setTipo("Cubo");
+            documento.setBase(cubo.getBase());
+            documento.setAltura(cubo.getAltura());
+            documento.setProfundidad(cubo.getProf());
+            return documento;
+        }
+
+        if (figura instanceof Circulo circulo) {
+            documento.setTipo("Circulo");
+            documento.setRadio(circulo.getRadio());
+            return documento;
+        }
+
+        if (figura instanceof Rectangulo rectangulo) {
+            documento.setTipo("Rectangulo");
+            documento.setBase(rectangulo.getBase());
+            documento.setAltura(rectangulo.getAltura());
+            return documento;
+        }
+
+        if (figura instanceof Triangulo triangulo) {
+            documento.setTipo("Triangulo");
+            documento.setLadoA(triangulo.getLadoA());
+            documento.setLadoB(triangulo.getLadoB());
+            documento.setLadoC(triangulo.getLadoC());
+            return documento;
+        }
+
+        throw new IllegalArgumentException("Tipo de figura no soportado para persistencia");
+    }
+
+    private Figura mapearDocumento(FiguraDocumento documento) {
+        String tipo = documento.getTipo();
+        if (tipo == null || tipo.isBlank()) {
+            return null;
+        }
+
+        try {
+            return switch (tipo) {
+                case "Circulo" -> new Circulo(requerido(documento.getRadio(), "radio"));
+                case "Rectangulo" -> new Rectangulo(
+                        requerido(documento.getBase(), "base"),
+                        requerido(documento.getAltura(), "altura")
+                );
+                case "Triangulo" -> {
+                    double a = requerido(documento.getLadoA(), "lado A");
+                    double b = requerido(documento.getLadoB(), "lado B");
+                    double c = requerido(documento.getLadoC(), "lado C");
+                    validarTriangulo(a, b, c);
+                    yield new Triangulo(a, b, c);
+                }
+                case "Cilindro" -> new Cilindro(
+                        requerido(documento.getRadio(), "radio"),
+                        requerido(documento.getAltura(), "altura")
+                );
+                case "Cubo" -> new Cubo(
+                        requerido(documento.getBase(), "base"),
+                        requerido(documento.getAltura(), "altura"),
+                        requerido(documento.getProfundidad(), "profundidad")
+                );
+                default -> null;
+            };
+        } catch (IllegalArgumentException | ValidarTrianguloException ex) {
+            LOGGER.warn("Documento invalido omitido. id={}", documento.getId(), ex);
+            return null;
         }
     }
 
@@ -194,6 +310,13 @@ public class FigurasView extends VerticalLayout {
         Double valor = campo.getValue();
         if (valor == null) {
             throw new IllegalArgumentException("Ingrese " + nombre);
+        }
+        return valor;
+    }
+
+    private double requerido(Double valor, String nombre) {
+        if (valor == null) {
+            throw new IllegalArgumentException("Falta " + nombre + " en MongoDB");
         }
         return valor;
     }
